@@ -1,5 +1,14 @@
 (function () {
-    const FONT_URLS = [
+    /*
+     * Configuration:
+     * To use custom font URLs, define a global variable EMOJI_POLYFILL_FONT_URLS before loading this script.
+     * Example definition:
+     * window.EMOJI_POLYFILL_FONT_URLS = [
+     * 'https://example.com/font1.otf',
+     * 'https://example.com/font2.ttf'
+     * ];
+     */
+    const FONT_URLS = window.EMOJI_POLYFILL_FONT_URLS || [
         'https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io/fonts/NotoSansSymbols/unhinted/otf/NotoSansSymbols-Regular.otf',
         'https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io/fonts/NotoSansSymbols2/unhinted/otf/NotoSansSymbols2-Regular.otf',
         'https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji/font/OpenMoji-color-glyf_colr_0/OpenMoji-color-glyf_colr_0.ttf'
@@ -11,10 +20,15 @@
     let cache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
     let isCacheUpdated = false;
     let opentype = null;
-    const loadedFonts = new Map();
-    let isMutatingDOM = false; // Флаг для предотвращения бесконечного цикла MutationObserver
 
-    // Добавляем необходимые стили для правильного копирования и отображения
+    // Caches the Promises of font loading/parsing to prevent redundant network requests 
+    // during concurrent getSvgFromFont executions.
+    const fontPromises = new Map();
+
+    // Flag to prevent the MutationObserver from triggering an infinite loop during DOM modifications.
+    let isMutatingDOM = false;
+
+    // Injects CSS styles required for visually hiding original emojis while keeping them selectable for clipboard operations.
     function injectStyles() {
         if (document.getElementById('emoji-polyfill-styles')) return;
         const style = document.createElement('style');
@@ -33,7 +47,7 @@
         width: 1px;
         height: 1px;
         overflow: hidden;
-        /* Оставляем текст доступным для выделения */
+        /* Keeps the original text selectable for clipboard operations */
       }
       .emoji-polyfill-svg {
         user-select: none;
@@ -45,7 +59,7 @@
         document.head.appendChild(style);
     }
 
-    // Настройка Canvas для проверки отрисовки
+    // Initializes a hidden Canvas element to detect native browser support for specific emojis.
     const canvas = document.createElement('canvas');
     canvas.width = 24;
     canvas.height = 24;
@@ -53,9 +67,11 @@
     ctx.textBaseline = 'top';
     ctx.font = '16px Arial, sans-serif';
 
+    // Generates reference pixel data for the "tofu" (missing character) glyph.
     ctx.fillText('\uFFFF', 0, 0);
     const tofuData = ctx.getImageData(0, 0, 20, 20).data;
 
+    // Evaluates pixel data to determine if the browser successfully renders the character.
     function checkCanvasRender(char) {
         ctx.clearRect(0, 0, 20, 20);
         ctx.fillText(char, 0, 0);
@@ -73,34 +89,37 @@
         return hasPixels && !isTofu;
     }
 
-    // Получение SVG с последовательным поиском по шрифтам
+    // Extracts SVG path data for a specific character by sequentially checking the configured fonts.
     async function getSvgFromFont(char) {
         if (!opentype) {
             try {
                 const module = await import('https://cdn.jsdelivr.net/npm/opentype.js@latest/dist/opentype.module.min.js');
                 opentype = module.default || module;
             } catch (err) {
-                console.error('[EmojiPolyfill] Ошибка загрузки opentype.js:', err);
+                console.error('[EmojiPolyfill] Failed to load opentype.js:', err);
                 return 'non-vector';
             }
         }
 
         for (const fontUrl of FONT_URLS) {
-            let font = loadedFonts.get(fontUrl);
-
-            if (!font) {
-                try {
-                    const fontBuffer = await fetch(fontUrl).then(res => res.arrayBuffer());
-                    font = opentype.parse(fontBuffer);
-                    loadedFonts.set(fontUrl, font);
-                } catch (err) {
-                    console.warn(`[EmojiPolyfill] Ошибка загрузки шрифта ${fontUrl}:`, err);
-                    continue; // Пробуем следующий шрифт
-                }
+            // Initiate font fetch and parse only if it hasn't been requested yet.
+            if (!fontPromises.has(fontUrl)) {
+                const fontPromise = fetch(fontUrl)
+                    .then(res => res.arrayBuffer())
+                    .then(buffer => opentype.parse(buffer))
+                    .catch(err => {
+                        console.warn(`[EmojiPolyfill] Failed to load font ${fontUrl}:`, err);
+                        return null; // Return null to allow fallback to the next font
+                    });
+                fontPromises.set(fontUrl, fontPromise);
             }
 
+            const font = await fontPromises.get(fontUrl);
+            if (!font) continue; // Skips to the next font if parsing or fetching failed.
+
             const glyph = font.charToGlyph(char);
-            // Если глиф не найден, opentype возвращает "notdef" (index 0) или без unicode
+
+            // Verifies glyph existence. opentype.js returns "notdef" (index 0) or undefined unicode for missing glyphs.
             if (glyph && glyph.unicode !== undefined && glyph.index !== 0) {
                 const fontSize = font.unitsPerEm;
                 const path = glyph.getPath(0, font.ascender, fontSize);
@@ -118,15 +137,16 @@
             }
         }
 
-        return 'non-vector'; // Ни один шрифт не содержит нормального вектора для символа
+        // Returns a fallback identifier if no font contains a valid vector glyph for the character.
+        return 'non-vector';
     }
 
-    // Функция обработки узлов
+    // Processes an array of DOM nodes to identify and replace unsupported emojis.
     async function processNodes(rootNodes) {
         const textNodes = [];
         const uniqueSymbols = new Set();
 
-        // Собираем все текстовые узлы
+        // Recursively collects all text nodes containing target pictographic characters.
         for (const root of rootNodes) {
             if (root.nodeType === Node.TEXT_NODE) {
                 const parentTag = root.parentElement ? root.parentElement.tagName : '';
@@ -135,7 +155,7 @@
                     textNodes.push(root);
                 }
             } else if (root.nodeType === Node.ELEMENT_NODE) {
-                // Игнорируем узлы, которые мы уже обернули
+                // Skips container elements that have already been processed and wrapped.
                 if (root.classList && root.classList.contains('emoji-polyfill-wrap')) continue;
 
                 const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
@@ -154,13 +174,13 @@
 
         if (textNodes.length === 0) return;
 
-        // Собираем уникальные символы
+        // Extracts a unique set of emojis from the collected text nodes for batch processing.
         textNodes.forEach(node => {
             const matches = node.nodeValue.match(SYMBOL_REGEX);
             if (matches) matches.forEach(char => uniqueSymbols.add(char));
         });
 
-        // Обновляем кэш
+        // Verifies native rendering capabilities and generates SVG data for un-cached emojis.
         for (const char of uniqueSymbols) {
             if (cache[char]) continue;
 
@@ -177,9 +197,10 @@
             isCacheUpdated = false;
         }
 
-        // Применяем замены
-        isMutatingDOM = true; // Отключаем реакцию Observer'а
+        // Temporarily disables the MutationObserver to prevent infinite loops during DOM manipulation.
+        isMutatingDOM = true;
 
+        // Replaces un-renderable emojis within text nodes with their corresponding SVG polyfills.
         for (const node of textNodes) {
             if (!node.parentNode) continue;
 
@@ -202,7 +223,7 @@
                         if (offset > currentIndex) {
                             fragment.appendChild(document.createTextNode(text.slice(currentIndex, offset)));
                         }
-                        // Создаем обертку для правильного копирования
+                        // Wraps the original character and SVG in a container to maintain clipboard integrity.
                         const span = document.createElement('span');
                         span.className = 'emoji-polyfill-wrap';
                         span.innerHTML = `
@@ -222,18 +243,18 @@
             }
         }
 
-        // Даем браузеру время отрендерить, затем снова слушаем изменения
+        // Re-enables the MutationObserver in the next event loop tick after DOM updates are complete.
         setTimeout(() => { isMutatingDOM = false; }, 0);
     }
 
-    // Инициализация
+    // Initializes the polyfill script by injecting dependencies and processing the initial DOM.
     function init() {
         injectStyles();
 
-        // Первоначальный проход по всей странице
+        // Performs an initial scan of the entire document body.
         processNodes([document.body]);
 
-        // Настройка MutationObserver для динамических элементов
+        // Sets up a MutationObserver to handle dynamically appended text or elements.
         const observer = new MutationObserver((mutations) => {
             if (isMutatingDOM) return;
 
@@ -258,13 +279,13 @@
         });
     }
 
-    // Запуск при загрузке DOM или сразу, если уже загружен
+    // Executes initialization immediately if the DOM is ready, otherwise waits for the DOMContentLoaded event.
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);
     } else {
         init();
     }
 
-    // Делаем функцию доступной глобально на случай ручного вызова
+    // Exposes a global function to allow manual triggering of the polyfill process for asynchronous frameworks.
     window.forceEmojiPolyfill = () => processNodes([document.body]);
 })();
