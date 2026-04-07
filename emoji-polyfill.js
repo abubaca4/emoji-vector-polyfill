@@ -11,7 +11,7 @@
     const FONT_URLS = window.EMOJI_POLYFILL_FONT_URLS || [
         'https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io/fonts/NotoSansSymbols/unhinted/otf/NotoSansSymbols-Regular.otf',
         'https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io/fonts/NotoSansSymbols2/unhinted/otf/NotoSansSymbols2-Regular.otf',
-        'https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji/font/OpenMoji-color-glyf_colr_0/OpenMoji-color-glyf_colr_0.ttf'
+        'https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji/font/OpenMoji-black-glyf/OpenMoji-black-glyf.ttf'
     ];
 
     const CACHE_KEY = 'emoji_vector_cache';
